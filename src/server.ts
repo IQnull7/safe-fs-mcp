@@ -1,22 +1,12 @@
 import { McpServer } from "@modelcontextprotocol/server";
+import { registerTools } from "./tools.js";
 
 export function createServer(): McpServer {
   const server = new McpServer({
     name: "safe-fs-mcp",
-    version: "0.1.0",
+    version: "0.2.0",
   });
 
-  server.registerTool(
-    "ping",
-    {
-      description: "Health check tool that replies with pong.",
-    },
-    async () => {
-      return {
-        content: [{ type: "text", text: "pong" }],
-      };
-    }
-  );
-
+  registerTools(server)
   return server;
 }
