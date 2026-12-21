@@ -3,6 +3,7 @@ import path from "node:path"
 import type { McpServer } from "@modelcontextprotocol/server"
 import { z } from "zod"
 import { resolveInSandbox, SANDBOX_ROOT } from "./sandbox.js"
+import { createPatch } from "./patches.js"
 
 const MAX_READ_BYTES = 1000_000 //1000 KB cap so we do not blow up the RAM/ context window
 const MAX_SEARCH_RESULTS = 50
@@ -121,6 +122,72 @@ export function registerTools(server: McpServer): void {
                     }]
                 }
             } catch (err){
+                return errorResult(err instanceof Error ? err.message : String(err))
+            }
+        }
+    )
+
+    server.registerTool(
+        "propose_patch",
+        {
+            description: "Propose the user what the new patch will look like and how it will affect the old file. It does not write to the disk.",
+            inputSchema: z.object({
+                path: z.string().min(1).describe("Relative path inside sandbox."),
+                newContent: z.string().describe("The new content to be overwritten if the user agrees.")
+            })
+        },
+        async ({ path: userPath, newContent }) => {
+            try{
+                const safePath = await resolveInSandbox(userPath)
+                const stat = await fs.stat(safePath)
+                if(!stat.isFile()){
+                    return errorResult(`Not a file: ${userPath}`)
+                }
+
+                if(stat.size > MAX_READ_BYTES){
+                    return errorResult(
+                        `File too large: ${stat.size} bytes. Max allowed bytes is ${MAX_READ_BYTES}`
+                    )
+                }
+                const incomingBytes = Buffer.byteLength(newContent, "utf8")
+                if(incomingBytes > MAX_READ_BYTES) {
+                    return errorResult(
+                        `Proposed content too large (${incomingBytes} bytes). Max allowed is ${MAX_READ_BYTES} bytes.`
+                    )
+                } 
+                const buf = await fs.readFile(safePath);
+                if (buf.includes(0)) {
+                    return errorResult(`Binary file detected: ${userPath}`);
+                }
+                const originalContent = buf.toString("utf8");
+                if(originalContent === newContent){
+                    return {
+                        content: [
+                            {
+                                type: "text",
+                                text: "No changes detected; patch not created.",
+                            },
+                        ],
+                    }
+                }
+                const relPath = path.relative(SANDBOX_ROOT, safePath)
+                const patch = createPatch(relPath, safePath, originalContent, newContent)
+                return{
+                    content: [
+                        {
+                            type: "text",
+                            text: [
+                                `Patch proposed (NOT applied yet): ${patch.id}`,
+                                `File: ${patch.relPath}`,
+                                "",
+                                patch.diff,
+                                "",
+                                `Call apply_patch with patchId "${patch.id}" after reviewing.`,
+                            ].join("\n"),
+                        },
+                    ],
+                }
+            }catch(err){
                 return errorResult(err instanceof Error ? err.message : String(err))
             }
         }
