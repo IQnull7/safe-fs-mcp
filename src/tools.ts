@@ -3,7 +3,7 @@ import path from "node:path"
 import type { McpServer } from "@modelcontextprotocol/server"
 import { z } from "zod"
 import { resolveInSandbox, SANDBOX_ROOT } from "./sandbox.js"
-import { createPatch } from "./patches.js"
+import { createPatch, getPatch, deletePatch } from "./patches.js"
 
 const MAX_READ_BYTES = 1000_000 //1000 KB cap so we do not blow up the RAM/ context window
 const MAX_SEARCH_RESULTS = 50
@@ -189,6 +189,57 @@ export function registerTools(server: McpServer): void {
                 }
             }catch(err){
                 return errorResult(err instanceof Error ? err.message : String(err))
+            }
+        }
+    )
+
+    server.registerTool(
+        "apply_patch",
+        {
+            description: "Apply the patch on the user's permission. Write on disk.",
+            inputSchema: z.object({
+                patchId: z.string().min(1).describe("Patch ID.")
+            })
+        },
+        async ({ patchId }) => {
+            try{
+                const patch = getPatch(patchId)
+                if(!patch){
+                    return errorResult("Patch not found/ server restarted/ already applied.")
+                }
+                const safePath = await resolveInSandbox(patch.relPath)
+                const stat = await fs.stat(safePath)
+                if(!stat.isFile()){
+                    return errorResult(`Not a file: ${patch.relPath}`)
+                }
+                if(stat.size > MAX_READ_BYTES){
+                    return errorResult(`File too large: ${stat.size} bytes. Max allowed bytes is ${MAX_READ_BYTES}`)
+                }
+                const buf = await fs.readFile(safePath)
+                if(buf.includes(0)){
+                    return errorResult(`Binary file detected: ${patch.relPath}`)
+                }
+                const currentContent = buf.toString("utf8")
+                if(currentContent !== patch.originalContent){
+                    deletePatch(patchId)
+                    return errorResult("File changed on disk since proposal. Patch discarded—call propose_patch again.")
+                }
+                await fs.writeFile(safePath, patch.proposedContent, "utf8")
+                deletePatch(patchId)
+                return{
+                    content: [
+                        {
+                            type: "text",
+                            text: [
+                                `Patch applied for ${patch.relPath} with patch id ${patch.id}`,
+                                "Patch removed from pending patches."
+                            ].join("\n")
+                        }
+                    ],
+                }
+
+            }catch(err){
+                return errorResult(err instanceof Error ? err.message: String(err))
             }
         }
     )
