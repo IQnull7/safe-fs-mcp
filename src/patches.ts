@@ -1,4 +1,7 @@
-import crypto from "node:crypto"
+import crypto, { randomBytes } from "node:crypto"
+
+const APPROVAL_TTL_MS = 10 * 60 * 1000
+const approvalNonces = new Map<string, { patchId: string; expiresAt: number }>()
 
 export interface PendingPatch {
     id: string,
@@ -60,5 +63,35 @@ export function getPatch(id: string): PendingPatch | undefined {
 }
 
 export function deletePatch(id: string): boolean {
+    for (const [nonce, entry] of approvalNonces) {
+        if (entry.patchId === id) {
+            approvalNonces.delete(nonce)
+        }
+    }
     return mpp.delete(id)
+}
+
+function pruneExpiredApprovals(now = Date.now()): void {
+    for (const [nonce, entry] of approvalNonces) {
+        if (entry.expiresAt <= now) {
+            approvalNonces.delete(nonce)
+        }
+    }
+}
+
+export function createApprovalNonce(patchId: string): string {
+    const now = Date.now()
+    pruneExpiredApprovals(now)
+    const nonce = randomBytes(32).toString("hex")
+    approvalNonces.set(nonce, { patchId, expiresAt: now + APPROVAL_TTL_MS })
+    return nonce
+}
+
+export function consumeApprovalNonce(nonce: string): string | undefined {
+    const entry = approvalNonces.get(nonce)
+    approvalNonces.delete(nonce) // single-use: burn before validating
+    if (!entry || entry.expiresAt <= Date.now()) {
+        return undefined
+    }
+    return entry.patchId
 }
